@@ -94,12 +94,13 @@ namespace knn_jni::simd::similarity_function {
 
     // ---- Scalar (every platform) ----
 
-    static inline uint32_t sqSearchOneBitScalar(const uint8_t* q, const uint8_t* d, const int32_t n) {
+    // 1-bit dot product over bytes [from, n): 64-bit words, then the last bytes; the scalar kernel and the SIMD tails share it.
+    static inline uint64_t sqSearchOneBitTail(const uint8_t* q, const uint8_t* d, const int32_t n, const int32_t from) {
         uint64_t acc = 0;
         for (int32_t p = 0; p < 4; ++p) {
             const uint8_t* plane = q + static_cast<int64_t>(p) * n;
             uint64_t c = 0;
-            int32_t i = 0;
+            int32_t i = from;
             for (; i + 8 <= n; i += 8) {
                 uint64_t qw, dw;
                 std::memcpy(&qw, plane + i, sizeof(uint64_t));
@@ -111,7 +112,11 @@ namespace knn_jni::simd::similarity_function {
             }
             acc += c << p;
         }
-        return static_cast<uint32_t>(acc);
+        return acc;
+    }
+
+    static inline uint32_t sqSearchOneBitScalar(const uint8_t* q, const uint8_t* d, const int32_t n) {
+        return static_cast<uint32_t>(sqSearchOneBitTail(q, d, n, 0));
     }
 
     static inline void sqSearchOneBit4Scalar(const uint8_t* q, const uint8_t* d0, const uint8_t* d1, const uint8_t* d2,
@@ -356,17 +361,6 @@ namespace knn_jni::simd::similarity_function {
             for (int32_t p = 0; p < 4; ++p) {
                 const uint8_t qb = q[static_cast<int64_t>(p) * n + i];
                 acc += static_cast<uint64_t>(__builtin_popcount(qb & d[i]) + 2 * __builtin_popcount(qb & d[n + i])) << p;
-            }
-        }
-        return acc;
-    }
-
-    // Scalar remainder of the 1-bit dot product over bytes [from, n).
-    static inline uint64_t sqSearchOneBitTail(const uint8_t* q, const uint8_t* d, const int32_t n, const int32_t from) {
-        uint64_t acc = 0;
-        for (int32_t i = from; i < n; ++i) {
-            for (int32_t p = 0; p < 4; ++p) {
-                acc += static_cast<uint64_t>(__builtin_popcount(q[static_cast<int64_t>(p) * n + i] & d[i])) << p;
             }
         }
         return acc;
@@ -734,6 +728,9 @@ namespace knn_jni::simd::similarity_function {
     KNN_SQ_SEARCH_BULK(KNN_SQ_SEARCH_AVX512BW, sqSearchNibbleAvx512Bw, 4)
     KNN_SQ_SEARCH_BULK(KNN_SQ_SEARCH_AVX512POPCNT, sqSearchDibitAvx512Popcnt, 4)
     KNN_SQ_SEARCH_BULK(KNN_SQ_SEARCH_AVX512VNNI, sqSearchNibbleAvx512Vnni, 4)
+    KNN_SQ_SEARCH_BULK(KNN_SQ_SEARCH_AVX2, sqSearchOneBitAvx2, 4)
+    KNN_SQ_SEARCH_BULK(KNN_SQ_SEARCH_AVX512BW, sqSearchOneBitAvx512Bw, 4)
+    KNN_SQ_SEARCH_BULK(KNN_SQ_SEARCH_AVX512POPCNT, sqSearchOneBitAvx512Popcnt, 8)
 
 #undef KNN_SQ_SEARCH_AVX2
 #undef KNN_SQ_SEARCH_AVX512BW
@@ -1012,6 +1009,20 @@ namespace knn_jni::simd::similarity_function {
     static inline void scoreLuceneSqMultiBit(const Format& format, const Epilogue& epilogue, const SqSearchKernel& kernel,
                                              const uint8_t* queryPtr, const int32_t dotBytes, int32_t* internalVectorIds,
                                              float* scores, const int32_t numVectors) {
+#if defined(KNN_SQ_SEARCH_X86)
+        if (kernel.bits == 1) {
+            switch (kernel.impl) {
+                case SqSearchImpl::X86Avx2:
+                    return sqSearchOneBitAvx2Bulk(format, epilogue, queryPtr, dotBytes, internalVectorIds, scores, numVectors);
+                case SqSearchImpl::X86Avx512Bw:
+                    return sqSearchOneBitAvx512BwBulk(format, epilogue, queryPtr, dotBytes, internalVectorIds, scores, numVectors);
+                case SqSearchImpl::X86Avx512Popcnt:
+                    return sqSearchOneBitAvx512PopcntBulk(format, epilogue, queryPtr, dotBytes, internalVectorIds, scores, numVectors);
+                default:
+                    break;
+            }
+        }
+#endif
         const bool dibit = kernel.bits == 2;
         (void) dibit;  // unused where no SIMD kernel is compiled in
         if (kernel.bits == 2 || kernel.bits == 4) {
