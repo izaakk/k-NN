@@ -96,21 +96,24 @@ namespace knn_jni::simd::similarity_function {
 
     // 1-bit dot product over bytes [from, n): 64-bit words, then the last bytes; the scalar kernel and the SIMD tails share it.
     static inline uint64_t sqSearchOneBitTail(const uint8_t* q, const uint8_t* d, const int32_t n, const int32_t from) {
+        const uint8_t* q1 = q + n;
+        const uint8_t* q2 = q + 2 * static_cast<int64_t>(n);
+        const uint8_t* q3 = q + 3 * static_cast<int64_t>(n);
         uint64_t acc = 0;
-        for (int32_t p = 0; p < 4; ++p) {
-            const uint8_t* plane = q + static_cast<int64_t>(p) * n;
-            uint64_t c = 0;
-            int32_t i = from;
-            for (; i + 8 <= n; i += 8) {
-                uint64_t qw, dw;
-                std::memcpy(&qw, plane + i, sizeof(uint64_t));
-                std::memcpy(&dw, d + i, sizeof(uint64_t));
-                c += static_cast<uint64_t>(__builtin_popcountll(qw & dw));
-            }
-            for (; i < n; ++i) {
-                c += static_cast<uint64_t>(__builtin_popcount(plane[i] & d[i]));
-            }
-            acc += c << p;
+        int32_t i = from;
+        for (; i + 8 <= n; i += 8) {
+            uint64_t dw, w0, w1, w2, w3;
+            std::memcpy(&dw, d + i, sizeof(uint64_t));
+            std::memcpy(&w0, q + i, sizeof(uint64_t));
+            std::memcpy(&w1, q1 + i, sizeof(uint64_t));
+            std::memcpy(&w2, q2 + i, sizeof(uint64_t));
+            std::memcpy(&w3, q3 + i, sizeof(uint64_t));
+            acc += static_cast<uint64_t>(__builtin_popcountll(w0 & dw)) + (static_cast<uint64_t>(__builtin_popcountll(w1 & dw)) << 1)
+                 + (static_cast<uint64_t>(__builtin_popcountll(w2 & dw)) << 2) + (static_cast<uint64_t>(__builtin_popcountll(w3 & dw)) << 3);
+        }
+        for (; i < n; ++i) {
+            acc += static_cast<uint64_t>(__builtin_popcount(q[i] & d[i])) + (static_cast<uint64_t>(__builtin_popcount(q1[i] & d[i])) << 1)
+                 + (static_cast<uint64_t>(__builtin_popcount(q2[i] & d[i])) << 2) + (static_cast<uint64_t>(__builtin_popcount(q3[i] & d[i])) << 3);
         }
         return acc;
     }
@@ -406,6 +409,12 @@ namespace knn_jni::simd::similarity_function {
     template <int N>
     KNN_SQ_SEARCH_AVX2 static inline void sqSearchOneBitAvx2(const uint8_t* q, const uint8_t* const* d, const int32_t n,
                                                              uint32_t* out) {
+        if (n < 32) {  // no 32-byte step: the word loop alone (dim 128 is 16 code bytes)
+            for (int k = 0; k < N; ++k) {
+                out[k] = static_cast<uint32_t>(sqSearchOneBitTail(q, d[k], n, 0));
+            }
+            return;
+        }
         __m256i acc[N];
         for (int k = 0; k < N; ++k) {
             acc[k] = _mm256_setzero_si256();
