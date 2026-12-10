@@ -94,7 +94,6 @@ namespace knn_jni::simd::similarity_function {
 
     // ---- Scalar (every platform) ----
 
-    // 1-bit dot product over bytes [from, n): 64-bit words, then the last bytes; the scalar kernel and the SIMD tails share it.
     static inline uint64_t sqSearchOneBitTail(const uint8_t* q, const uint8_t* d, const int32_t n, const int32_t from) {
         const uint8_t* q1 = q + n;
         const uint8_t* q2 = q + 2 * static_cast<int64_t>(n);
